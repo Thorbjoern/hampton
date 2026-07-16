@@ -5,7 +5,7 @@ def make_spending_model(budget: int):
     class SpendingDecisionModel(BaseModel):
         mayor_positive: int = Field(ge=0, description="Spend on positive PR for the mayor")
         mayor_negative: int = Field(ge=0, description="Spend on negative PR for the mayor")
-        rep_posiitve: int = Field(ge=0, description="Spend on positive PR for the rep")
+        rep_positive: int = Field(ge=0, description="Spend on positive PR for the rep")
         rep_negative: int = Field(ge=0, description="Spend on negative PR for the rep")
         union_rate_positive: int = Field(ge=0, description="Spend on positive PR for the union")
         union_rate_negative: int = Field(ge=0, description="Spend on negative PR for the union")
@@ -18,7 +18,7 @@ def make_spending_model(budget: int):
         @model_validator(mode="after")
         def check_budget(self):
             spending_fields = [
-                "mayor_positive", "mayor_negative", "rep_posiitve", "rep_negative",
+                "mayor_positive", "mayor_negative", "rep_positive", "rep_negative",
                 "union_rate_positive", "union_rate_negative", "substack_subs_positive",
                 "substack_subs_negative", "admiral_positive", "admiral_negative", "repairs",
             ]

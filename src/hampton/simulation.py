@@ -190,7 +190,7 @@ class Simulator():
                 continue
             setattr(spending, attr, SpendingDecision(
                 mayor_likability=s.mayor_positive - s.mayor_negative,
-                rep_likability=s.rep_posiitve - s.rep_negative,
+                rep_likability=s.rep_positive - s.rep_negative,
                 union_rate=s.union_rate_positive - s.union_rate_negative,
                 substack_subs=s.substack_subs_positive - s.substack_subs_negative,
                 admiral_likability=s.admiral_positive - s.admiral_negative,
