@@ -10,7 +10,7 @@ from .gamestate import GameState, SceneDecisions, SpendingDecision, SpendingDeci
 from .agent import Agent, AgentList
 from .api import API, AgentAction
 from .player_decisions import get_scene_1_decisions, SPENDING_FIELDS
-from .runlog import log, fail
+from .runlog import log, fail, set_log_file
 
 ROOT = Path(__file__).resolve().parents[2]
 WORD_BUDGET: int = 2250
@@ -256,6 +256,7 @@ def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path |
     """
     run_dir = Path(out_dir) if out_dir else ROOT / "runs" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir.mkdir(parents=True, exist_ok=True)
+    set_log_file(run_dir / "run.log")
 
     log("SETUP", f"scene {scene}; artifacts -> {run_dir}")
     sim = Simulator()

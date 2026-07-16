@@ -15,9 +15,23 @@ class StageError(RuntimeError):
     """An error that identifies which pipeline stage raised it."""
 
 
+_log_file = None
+
+
+def set_log_file(path) -> None:
+    """Mirror all subsequent log lines into a file (the run directory's
+    run.log). Terminal output scrolls away; evidence should not."""
+    global _log_file
+    _log_file = open(path, "a")
+
+
 def log(stage: str, msg: str) -> None:
     ts = datetime.datetime.now().strftime("%H:%M:%S")
-    print(f"[{ts}] [{stage}] {msg}", file=sys.stderr, flush=True)
+    line = f"[{ts}] [{stage}] {msg}"
+    print(line, file=sys.stderr, flush=True)
+    if _log_file is not None:
+        _log_file.write(line + "\n")
+        _log_file.flush()
 
 
 def fail(stage: str, msg: str) -> None:
