@@ -1,0 +1,65 @@
+# RUNBOOK — running the fixed baseline locally
+
+## One-time setup
+
+Python 3.10+ required.
+
+    python3 -m venv .venv
+    source .venv/bin/activate
+    pip install -e .
+
+Put your OpenAI API key in a file named `key.secure` in the repo root — the
+key is the file's only content:
+
+    echo "sk-..." > key.secure
+
+(`key.secure` and `runs/` are gitignored; neither can be pushed by accident.)
+
+## Before any paid run
+
+    python tests/test_smoke.py
+
+Must print `SMOKE OK`. This pushes scripted actions and decisions through the
+entire scene-1 pipeline — zero tokens spent. If it fails, nothing else is
+worth running.
+
+## Cheap iteration run
+
+    HAMPTON_MODEL=gpt-5-mini python -m hampton
+
+## Real run
+
+    python -m hampton
+
+## Where results land
+
+Each run writes `runs/<timestamp>/`:
+
+- `transcript.txt` — the negotiation, human-readable, passes marked
+- `decisions.txt` — every character's decision sheet
+- `state_delta.txt` — every state field, before -> after, changes marked `->`
+- `actions.dill`, `decisions.dill`, `states.dill` — the same data for analysis
+
+Every stage logs to stderr with a `[STAGE]` tag; any failure names the stage
+and character that produced it. Paste failures back verbatim.
+
+## Cost expectations
+
+A scene-1 negotiation is at most 6 x 2,250 words of speech; expect tens of
+model calls with growing context per run. Iterate on `gpt-5-mini`; save
+`gpt-5.4` for real runs. A hard MAX_TURNS fuse caps runaway loops.
+
+## Claiming the commits (before pushing anywhere)
+
+Commits on `baseline-fixes` are placeholder-authored. To claim them as yours:
+
+    git config user.name "Your Name"
+    git config user.email "you@example.com"
+    git rebase edb9672 --exec "git commit --amend --reset-author --no-edit"
+
+## Pushing to your fork
+
+Fork `dancric/hampton` on GitHub, then:
+
+    git remote add fork git@github.com:<your-username>/hampton.git
+    git push fork baseline-fixes
