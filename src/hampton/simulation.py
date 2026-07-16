@@ -1,3 +1,4 @@
+import json
 import random
 import datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from .gamestate import GameState, SceneDecisions, SpendingDecision, SpendingDeci
 from .agent import Agent, AgentList
 from .api import API, AgentAction
 from .player_decisions import get_scene_1_decisions, SPENDING_FIELDS
+from .scaffold import make_scaffolds, current_arm, SCAFFOLDED_TITLES
 from .runlog import log, fail, set_log_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -39,6 +41,7 @@ def load_actions(filepath: str | Path) -> list[AgentAction]:
 class Simulator():
     agents: AgentList = None
     states: list = field(default_factory=list)
+    scaffolds: dict = field(default_factory=dict)
 
     def setup_simulation(self):
         """
@@ -55,6 +58,10 @@ class Simulator():
         self.applySavedContext("rules")
         self.applySavedContext("agent")
         self.applyCharacterContext()
+
+        self.scaffolds = make_scaffolds(self.agents)
+        if self.scaffolds:
+            log("SETUP", f"arm=structure; scaffolded: {', '.join(sorted(self.scaffolds))}")
 
     def _read_rules_file(self, path: Path) -> str:
         if not path.exists():
@@ -121,8 +128,12 @@ class Simulator():
             chosen_title = random.choice(candidates)
             chosen_agent = agent_lookup[chosen_title]
 
-            # Get the agent's action from the API and tag with speaker
-            raw_action = api.get_agent_action(chosen_agent, self.states[-1], budgets)
+            # Get the agent's action -- through the scaffold if this
+            # character has one, otherwise the vanilla path.
+            if chosen_title in self.scaffolds:
+                raw_action = self.scaffolds[chosen_title].act(api, self.states[-1], budgets)
+            else:
+                raw_action = api.get_agent_action(chosen_agent, self.states[-1], budgets)
             action = AgentAction(speaker=chosen_title, **raw_action.model_dump())
             actions.append(action)
 
@@ -146,7 +157,13 @@ class Simulator():
             # so lying and forgetting are indistinguishable.
             context_msg = f"{chosen_title} says to {', '.join(action.targets)}: {action.message}"
             for title in {chosen_title, *action.targets}:
-                agent_lookup[title].addContext(context_msg)
+                if title in self.scaffolds:
+                    # Scaffolded agents do not accumulate raw transcript:
+                    # every exchange forces a plan update instead, and a
+                    # bounded recent window keeps verbatim continuity.
+                    self.scaffolds[title].observe(api, context_msg)
+                else:
+                    agent_lookup[title].addContext(context_msg)
 
             # Deduct word count from the speaker's budget
             budgets[chosen_title] -= word_count
@@ -171,8 +188,12 @@ class Simulator():
 
         for title, model_class in decision_models.items():
             agent = agent_lookup[title]
-            decisions[title] = api.get_agent_decision(agent, self.states[-1], model_class)
-            log("DECISIONS", f"decision received from {title}")
+            if title in self.scaffolds:
+                decisions[title] = self.scaffolds[title].decide(api, self.states[-1], model_class)
+                log("DECISIONS", f"decision received from {title} (scaffolded; posture={decisions[title].resource_posture}: {decisions[title].posture_rationale})")
+            else:
+                decisions[title] = api.get_agent_decision(agent, self.states[-1], model_class)
+                log("DECISIONS", f"decision received from {title}")
 
         return decisions
 
@@ -249,6 +270,14 @@ def _write_state_delta(before: GameState, after: GameState, path: Path) -> None:
     path.write_text("\n".join(lines))
 
 
+def _dump_scaffolds(sim: Simulator, run_dir: Path) -> None:
+    for title, sc in sim.scaffolds.items():
+        (run_dir / f"plan_history_{title}.jsonl").write_text(
+            "\n".join(json.dumps(h) for h in sc.history)
+        )
+        (run_dir / f"plan_final_{title}.json").write_text(sc.plan.model_dump_json(indent=2))
+
+
 def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path | None = None) -> Simulator:
     """
     One full scene, end to end: setup -> negotiation -> decision sheets ->
@@ -259,7 +288,15 @@ def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path |
     run_dir.mkdir(parents=True, exist_ok=True)
     set_log_file(run_dir / "run.log")
 
-    log("SETUP", f"scene {scene}; artifacts -> {run_dir}")
+    from .api import MODEL_MAIN
+    (run_dir / "run_meta.json").write_text(json.dumps({
+        "arm": current_arm(),
+        "model": MODEL_MAIN,
+        "scaffolded": sorted(SCAFFOLDED_TITLES) if current_arm() == "structure" else [],
+        "scene": scene,
+    }, indent=2))
+
+    log("SETUP", f"scene {scene}; arm={current_arm()}; artifacts -> {run_dir}")
     sim = Simulator()
     sim.setup_simulation()
 
@@ -284,6 +321,7 @@ def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path |
                 "\n\n".join(f"[{t}]\n{d.model_dump_json(indent=2)}" for t, d in got.items())
             )
             log("SALVAGE", f"saved {len(got)} completed decision sheets to decisions_partial.txt")
+        _dump_scaffolds(sim, run_dir)
         raise
     with open(run_dir / "decisions.dill", "wb") as f:
         dill.dump({title: d.model_dump() for title, d in decisions.items()}, f)
@@ -293,6 +331,7 @@ def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path |
 
     log("PROCESS", "applying scene decisions to game state")
     sim.process_scene_1_decisions(decisions)
+    _dump_scaffolds(sim, run_dir)
 
     with open(run_dir / "states.dill", "wb") as f:
         dill.dump([asdict(s) for s in sim.states], f)

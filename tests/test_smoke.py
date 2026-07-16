@@ -8,6 +8,7 @@ spending a single token. Run it before any paid run:
 
     python tests/test_smoke.py
 """
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -100,8 +101,80 @@ def retry_check():
     assert "rejected" in seen["second_prompt"], "rejection reason not fed back"
 
 
+class ScaffoldMockAPI(MockAPI):
+    """Extends the mock with scripted scaffold responses. The first move
+    check objects, exercising the validator bounce."""
+
+    def __init__(self):
+        super().__init__()
+        self.analyst_calls = 0
+        self.checks = 0
+        self.plan_updates = 0
+
+    def parse_scaffold(self, stage, system, user, text_format, max_retries=2):
+        if stage == "PLAN_UPDATE":
+            self.plan_updates += 1
+            return text_format.model_validate({
+                "goal": "maximize stock",
+                "player_reads": {"mayor": "ally", "rep": "hedge", "union": "counterparty",
+                                 "substacker": "media", "admiral": "customer"},
+                "commitments_made": ["scripted commitment made"],
+                "commitments_received": ["scripted commitment received"],
+                "next_moves": ["scripted next move"],
+            })
+        if stage == "MOVE_CHECK":
+            self.checks += 1
+            if self.checks == 1:
+                return text_format(valid=False, objection="Scripted objection: move is out of character.")
+            return text_format(valid=True, objection="")
+        if stage == "ANALYST_ACTION":
+            self.analyst_calls += 1
+            if self.analyst_calls <= 3:
+                return text_format.model_validate({
+                    "reasoning": "analyst move", "pass_turn": False,
+                    "targets": ["mayor"], "message": f"Analyst move {self.analyst_calls}: repairs for contracts.",
+                })
+            return text_format.model_validate({
+                "reasoning": "yield", "pass_turn": True, "targets": [], "message": "",
+            })
+        if stage == "ANALYST_DECISION":
+            sp = {f: 0 for f in SPENDING_FIELDS}
+            sp.update(repairs=1_000_000)
+            return text_format.model_validate({
+                "employment": 10_000, "spending": sp, "reasoning": "scripted",
+                "resource_posture": "hold", "posture_rationale": "conserving the war chest",
+            })
+        raise AssertionError(f"unexpected scaffold stage: {stage}")
+
+
+def structure_arm_check():
+    os.environ["HAMPTON_ARM"] = "structure"
+    try:
+        out = Path(tempfile.mkdtemp()) / "smoke-structure"
+        api = ScaffoldMockAPI()
+        sim = run_simulation(scene=1, api=api, out_dir=out)
+
+        assert "ceo" in sim.scaffolds, "ceo not scaffolded on structure arm"
+        sc = sim.scaffolds["ceo"]
+        assert sc.plan.goal == "maximize stock", "plan not updated"
+        assert len(sc.history) == api.plan_updates and api.plan_updates > 0, "plan history mismatch"
+        assert api.analyst_calls >= 2 and api.checks >= 1, "validator bounce not exercised"
+
+        d = sim.last_decisions["ceo"]
+        assert d.resource_posture == "hold" and d.posture_rationale, "spend-or-hold missing"
+        assert sim.states[-1].ceo_funds == 99_000_000, f"scaffolded spend not processed: {sim.states[-1].ceo_funds}"
+
+        for name in ("plan_history_ceo.jsonl", "plan_final_ceo.json", "run_meta.json"):
+            assert (out / name).exists(), f"missing artifact: {name}"
+        assert '"arm": "structure"' in (out / "run_meta.json").read_text()
+    finally:
+        os.environ["HAMPTON_ARM"] = "vanilla"
+
+
 def main():
+    os.environ["HAMPTON_ARM"] = "vanilla"
     retry_check()
+    structure_arm_check()
     out = Path(tempfile.mkdtemp()) / "smoke-run"
     sim = run_simulation(scene=1, api=MockAPI(), out_dir=out)
     s0, s1 = sim.states[0], sim.states[-1]
@@ -140,7 +213,7 @@ def main():
         assert (out / name).exists(), f"missing artifact: {name}"
     assert "PASS" in (out / "transcript.txt").read_text()
 
-    print("SMOKE OK -- full scene-1 pipeline end to end, zero tokens spent.")
+    print("SMOKE OK -- vanilla and structure arms end to end, zero tokens spent.")
     print(f"Artifacts: {out}")
 
 

@@ -34,6 +34,16 @@ worth running.
 (`python -m hampton` also works where the editable install registered
 correctly; `run.py` works everywhere regardless.)
 
+## Experimental arms
+
+    python run.py                            # vanilla (the control)
+    HAMPTON_ARM=structure python run.py      # structure-only scaffold on the CEO
+
+The structure arm adds plan-update and move-check calls (roughly doubling
+the calls per run). Its run folder additionally contains
+`plan_history_ceo.jsonl` (every plan snapshot -- the authorship audit
+trail), `plan_final_ceo.json`, and `run_meta.json` recording the arm.
+
 ## Where results land
 
 Each run writes `runs/<timestamp>/`:

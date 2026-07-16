@@ -169,6 +169,40 @@ class API():
 
         fail("DECISION_PARSE", f"{title}: sheet still invalid after {1 + max_retries} attempts")
 
+    def parse_scaffold(self, stage: str, system: str, user: str, text_format, max_retries: int = 2):
+        """
+        Generic structured call for scaffold components (plan updates,
+        analyst moves, move checks, scaffolded decisions). All prompts are
+        composed in scaffold.py; this layer only calls, retries, and feeds
+        validation rejections back -- and exists so the whole scaffold can
+        run against a mock.
+        """
+        rejection = ""
+        for attempt in range(1 + max_retries):
+            try:
+                response = self.client.responses.parse(
+                    model=MODEL_MAIN,
+                    input=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user + rejection},
+                    ],
+                    text_format=text_format,
+                )
+                return response.output_parsed
+            except ValidationError as e:
+                log(stage, f"output rejected (attempt {attempt + 1} of {1 + max_retries}): {e}")
+                rejection = (
+                    "\n\nYour previous output was rejected by the engine:\n"
+                    f"{e}\nCorrect the problem and resubmit."
+                )
+            except Exception as e:
+                if attempt == max_retries:
+                    raise
+                log(stage, f"call failed ({type(e).__name__}); retrying")
+
+        fail(stage, f"output still invalid after {1 + max_retries} attempts")
+
+
 def count_tokens(text: str, model: str = "gpt-5-mini") -> int:
     """
     Estimates number of tokens in a query
