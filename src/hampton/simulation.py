@@ -135,6 +135,20 @@ class Simulator():
             else:
                 raw_action = api.get_agent_action(chosen_agent, self.states[-1], budgets)
             action = AgentAction(speaker=chosen_title, **raw_action.model_dump())
+
+            # Enforce the word budget -- the facilitator with a stopwatch.
+            # A message longer than the remaining budget is cut off at
+            # exactly the budget, mid-sentence if that is where the words
+            # run out. Applies identically to both arms: an agent must not
+            # get speech the rules do not allow (observed: a scaffolded
+            # broadcast overdrew its budget to -72).
+            words = action.message.split()
+            remaining = budgets[chosen_title]
+            if len(words) > remaining:
+                log("WORD_LIMIT",
+                    f"{chosen_title} message is {len(words)} words with {remaining} remaining; cutting off at {remaining}")
+                action.message = " ".join(words[:remaining])
+
             actions.append(action)
 
             word_count = len(action.message.split())

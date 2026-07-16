@@ -171,9 +171,36 @@ def structure_arm_check():
         os.environ["HAMPTON_ARM"] = "vanilla"
 
 
+def word_limit_check():
+    """Messages longer than the remaining budget are cut off at the budget."""
+    import hampton.simulation as S
+    old_budget = S.WORD_BUDGET
+    S.WORD_BUDGET = 5
+    try:
+        class WordyMock(MockAPI):
+            def get_agent_action(self, agent, state, budgets):
+                M = make_action_model(agent)
+                t = agent.character.targets[0]
+                if self.turn < 3:
+                    self.turn += 1
+                    return M(reasoning="r", pass_turn=False, targets=[t],
+                             message="one two three four five six seven eight nine")
+                return M(reasoning="y", pass_turn=True, targets=[t], message="")
+
+        sim = S.Simulator()
+        sim.setup_simulation()
+        actions = sim.runScene(1, WordyMock())
+        spoken = [a for a in actions if not a.pass_turn and a.message]
+        assert spoken, "no spoken messages in word-limit check"
+        assert all(len(a.message.split()) <= 5 for a in spoken), "cut-off not enforced"
+    finally:
+        S.WORD_BUDGET = old_budget
+
+
 def main():
     os.environ["HAMPTON_ARM"] = "vanilla"
     retry_check()
+    word_limit_check()
     structure_arm_check()
     out = Path(tempfile.mkdtemp()) / "smoke-run"
     sim = run_simulation(scene=1, api=MockAPI(), out_dir=out)
