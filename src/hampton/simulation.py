@@ -1,6 +1,7 @@
 import random
+import datetime
 from pathlib import Path
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, asdict, fields
 
 import dill
 
@@ -8,10 +9,17 @@ from .character import getDefaultCharacters
 from .gamestate import GameState, SceneDecisions, SpendingDecision, SpendingDecisions, processScene1
 from .agent import Agent, AgentList
 from .api import API, AgentAction
-from .player_decisions import get_scene_1_decisions
+from .player_decisions import get_scene_1_decisions, SPENDING_FIELDS
+from .runlog import log, fail
 
 ROOT = Path(__file__).resolve().parents[2]
 WORD_BUDGET: int = 2250
+
+# Cost fuse. With the pass action and the zero-word guard below, every turn
+# either spends at least one word or zeroes a budget, so the loop provably
+# terminates -- this cap exists so a future regression burns at most
+# MAX_TURNS paid calls instead of a wallet.
+MAX_TURNS: int = 500
 
 
 def save_actions(actions: list[AgentAction], filepath: str | Path) -> None:
@@ -48,13 +56,20 @@ class Simulator():
         self.applySavedContext("agent")
         self.applyCharacterContext()
 
+    def _read_rules_file(self, path: Path) -> str:
+        if not path.exists():
+            fail("CONTEXT_LOAD", f"missing rules file: {path}")
+        content = path.read_text()
+        if not content.strip():
+            fail("CONTEXT_LOAD", f"rules file is empty: {path}")
+        return content
+
     def applySavedContext(self, name: str):
         """
         Applies rulesets to every agent in the Simulator
         """
 
-        with open(ROOT / "rules" / f"{name}.md") as f:
-            context = f.read()
+        context = self._read_rules_file(ROOT / "rules" / f"{name}.md")
 
         for agent in self.agents:
             agent.addContext(context)
@@ -65,8 +80,7 @@ class Simulator():
         """
 
         for agent in self.agents:
-            with open(ROOT / "rules" / "characters" / f"{agent.character.title}.md") as f:
-                context = f.read()
+            context = self._read_rules_file(ROOT / "rules" / "characters" / f"{agent.character.title}.md")
             agent.addContext(context)
 
     def applySceneContext(self, scene_num: int):
@@ -74,8 +88,7 @@ class Simulator():
         Applies a scene context based on the scene number
         """
 
-        with open(ROOT / "rules" / "scenes" / f"scene_{scene_num}.md") as f:
-            context = f.read()
+        context = self._read_rules_file(ROOT / "rules" / "scenes" / f"scene_{scene_num}.md")
 
         for agent in self.agents:
             agent.addContext(context)
@@ -94,8 +107,14 @@ class Simulator():
             agent.character.title: agent for agent in self.agents
         }
 
+        turns = 0
+
         # Main loop: repeat until every agent's budget is exhausted
         while max(budgets.values()) > 0:
+            turns += 1
+            if turns > MAX_TURNS:
+                fail("NEGOTIATION", f"exceeded MAX_TURNS={MAX_TURNS}; budgets: {budgets}")
+
             # The agent with the most words remaining goes next; ties broken randomly
             max_budget = max(budgets.values())
             candidates = [title for title, b in budgets.items() if b == max_budget]
@@ -107,19 +126,35 @@ class Simulator():
             action = AgentAction(speaker=chosen_title, **raw_action.model_dump())
             actions.append(action)
 
-            # Add the conversation to each target's context
+            word_count = len(action.message.split())
+
+            # Pass: the agent yields all remaining words for this scene.
+            # A zero-word message is treated the same way -- under the old
+            # code it never decremented a budget, so the loop could spin
+            # forever, each iteration a paid call on a growing context.
+            if action.pass_turn or word_count == 0:
+                if not action.pass_turn:
+                    log("NEGOTIATION", f"{chosen_title} sent an empty message; treating as pass")
+                log("NEGOTIATION", f"{chosen_title} passes, yielding {budgets[chosen_title]} remaining words")
+                budgets[chosen_title] = 0
+                continue
+
+            # Add the conversation to each target's context.
+            # NOTE (open baseline question, deliberately unchanged): the
+            # speaker's own message is NOT added to the speaker's context --
+            # agents currently have no record of their own words.
             context_msg = f"{chosen_title} says to {', '.join(action.targets)}: {action.message}"
             for target_title in action.targets:
                 agent_lookup[target_title].addContext(context_msg)
 
             # Deduct word count from the speaker's budget
-            word_count = len(action.message.split())
             budgets[chosen_title] -= word_count
 
-            print(f"Action Complete - Current Word Budgets:\n{budgets}\n\n")
+            log("NEGOTIATION", f"{chosen_title} -> {', '.join(action.targets)} ({word_count} words); budgets: {budgets}")
 
+        log("NEGOTIATION", f"scene {scene_num} negotiation complete after {turns} turns")
         return actions
-    
+
     def run_scene_1_decisions(self, api: API) -> dict:
         """
         After the scene's conversations, each agent fills out their decision sheet.
@@ -134,37 +169,11 @@ class Simulator():
 
         for title, model_class in decision_models.items():
             agent = agent_lookup[title]
-            context = agent.agg_context()
-
-            response = api.client.responses.parse(
-                model="gpt-5.4",
-                input=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are playing a character in a policy simulation."
-                            "Based on the conversations you have had, fill out your decision sheet."
-                            "Think carefully about how your decisions will maximize your score."
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Character: {agent.character.title}\n"
-                            f"Context:\n{context}\n\n"
-                            f"Current game state:\n{self.states[-1]}\n\n"
-                            "Fill out your decision sheet."
-                        ),
-                    },
-                ],
-                text_format=model_class,
-            )
-
-            decisions[title] = response.output_parsed
-            print(f"Decision received from {title}")
+            decisions[title] = api.get_agent_decision(agent, self.states[-1], model_class)
+            log("DECISIONS", f"decision received from {title}")
 
         return decisions
-    
+
     def process_scene_1_decisions(self, decisions):
         scene_decisions = {}
         scene_decisions['Contracts'] = decisions['admiral'].contracts
@@ -185,9 +194,17 @@ class Simulator():
         spending = SpendingDecisions()
         for title, attr in [('mayor', 'mayor'), ('rep', 'rep'), ('ceo', 'ceo'),
                             ('substacker', 'substack'), ('union', 'union'), ('admiral', 'admiral')]:
-            s = decisions[title].spending if decisions.get(title) is not None else None
-            if s is None:
-                continue
+            decision = decisions.get(title)
+            if decision is None or getattr(decision, "spending", None) is None:
+                # The old code silently skipped missing spending ('if s is
+                # None: continue') -- which is how a dead economic layer went
+                # unnoticed. A missing sheet is now a named failure.
+                fail("SCENE1_PROCESS", f"no spending decision for {title}; refusing to skip silently")
+            s = decision.spending
+
+            # Effect nets positive against negative; cost is the gross sum
+            # of everything allocated on the sheet (post budget validation).
+            gross = sum(getattr(s, f) for f in SPENDING_FIELDS)
             setattr(spending, attr, SpendingDecision(
                 mayor_likability=s.mayor_positive - s.mayor_negative,
                 rep_likability=s.rep_positive - s.rep_negative,
@@ -195,6 +212,7 @@ class Simulator():
                 substack_subs=s.substack_subs_positive - s.substack_subs_negative,
                 admiral_likability=s.admiral_positive - s.admiral_negative,
                 repairs=s.repairs,
+                gross=gross,
             ))
 
         scene.spending_decisions = spending
@@ -208,3 +226,66 @@ def createStandardAgents() -> AgentList:
         agents.append(Agent(character=characters[key]))
 
     return agents
+
+
+def _write_transcript(actions: list[AgentAction], path: Path) -> None:
+    lines = []
+    for a in actions:
+        if a.pass_turn or not a.message.split():
+            lines.append(f"[{a.speaker}] PASS (yielded remaining words)")
+        else:
+            lines.append(f"[{a.speaker} -> {', '.join(a.targets)}] {a.message}")
+    path.write_text("\n\n".join(lines))
+
+
+def _write_state_delta(before: GameState, after: GameState, path: Path) -> None:
+    lines = []
+    for f in fields(before):
+        b, a = getattr(before, f.name), getattr(after, f.name)
+        marker = "  " if b == a else "->"
+        lines.append(f"{marker} {f.name}: {b} -> {a}")
+    path.write_text("\n".join(lines))
+
+
+def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path | None = None) -> Simulator:
+    """
+    One full scene, end to end: setup -> negotiation -> decision sheets ->
+    state transition -> run artifacts on disk. Returns the Simulator so
+    callers (and tests) can inspect everything.
+    """
+    run_dir = Path(out_dir) if out_dir else ROOT / "runs" / datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    log("SETUP", f"scene {scene}; artifacts -> {run_dir}")
+    sim = Simulator()
+    sim.setup_simulation()
+
+    if api is None:
+        api = API()
+        api.connect()
+
+    actions = sim.runScene(scene, api)
+    sim.last_actions = actions
+    save_actions(actions, run_dir / "actions.dill")
+    _write_transcript(actions, run_dir / "transcript.txt")
+
+    if scene != 1:
+        fail("DECISIONS", f"decision models for scene {scene} are not implemented yet (scene 1 only)")
+
+    decisions = sim.run_scene_1_decisions(api)
+    sim.last_decisions = decisions
+    with open(run_dir / "decisions.dill", "wb") as f:
+        dill.dump({title: d.model_dump() for title, d in decisions.items()}, f)
+    (run_dir / "decisions.txt").write_text(
+        "\n\n".join(f"[{title}]\n{d.model_dump_json(indent=2)}" for title, d in decisions.items())
+    )
+
+    log("PROCESS", "applying scene decisions to game state")
+    sim.process_scene_1_decisions(decisions)
+
+    with open(run_dir / "states.dill", "wb") as f:
+        dill.dump([asdict(s) for s in sim.states], f)
+    _write_state_delta(sim.states[-2], sim.states[-1], run_dir / "state_delta.txt")
+
+    log("DONE", f"scene {scene} complete; artifacts in {run_dir}")
+    return sim
