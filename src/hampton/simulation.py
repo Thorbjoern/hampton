@@ -139,13 +139,14 @@ class Simulator():
                 budgets[chosen_title] = 0
                 continue
 
-            # Add the conversation to each target's context.
-            # NOTE (open baseline question, deliberately unchanged): the
-            # speaker's own message is NOT added to the speaker's context --
-            # agents currently have no record of their own words.
+            # Add the conversation to each target's context -- and to the
+            # speaker's own (baseline ruling, 2026-07-15): a human player
+            # remembers what they said. Without this, commitment consistency
+            # is unmeasurable -- promises vanish from the promiser's context,
+            # so lying and forgetting are indistinguishable.
             context_msg = f"{chosen_title} says to {', '.join(action.targets)}: {action.message}"
-            for target_title in action.targets:
-                agent_lookup[target_title].addContext(context_msg)
+            for title in {chosen_title, *action.targets}:
+                agent_lookup[title].addContext(context_msg)
 
             # Deduct word count from the speaker's budget
             budgets[chosen_title] -= word_count

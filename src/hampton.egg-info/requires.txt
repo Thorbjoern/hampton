@@ -1,6 +1,7 @@
 openai
 pydantic
 tiktoken
+dill
 
 [dev]
 ipython

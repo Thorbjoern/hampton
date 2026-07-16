@@ -89,6 +89,11 @@ def main():
     # Scene decisions landed in state.
     assert s1.employees == 9_000 and s1.contracts == 2
 
+    # Speaker memory: an agent's own spoken words are in its own context.
+    spoken = next(a for a in sim.last_actions if a.message.split())
+    speaker_agent = next(ag for ag in sim.agents if ag.character.title == spoken.speaker)
+    assert spoken.message in speaker_agent.agg_context(), "speaker does not remember its own words"
+
     # Pass + zero-word guard both exercised; loop terminated.
     assert any(a.pass_turn for a in sim.last_actions), "no pass recorded"
     assert any((not a.pass_turn) and not a.message.split() for a in sim.last_actions), "zero-word probe missing"

@@ -6,6 +6,7 @@ Requires-Python: >=3.10
 Requires-Dist: openai
 Requires-Dist: pydantic
 Requires-Dist: tiktoken
+Requires-Dist: dill
 Provides-Extra: dev
 Requires-Dist: ipython; extra == "dev"
 Requires-Dist: pytest; extra == "dev"

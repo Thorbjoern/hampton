@@ -8,9 +8,11 @@ src/hampton/character.py
 src/hampton/display.py
 src/hampton/gamestate.py
 src/hampton/player_decisions.py
+src/hampton/runlog.py
 src/hampton/simulation.py
 src/hampton.egg-info/PKG-INFO
 src/hampton.egg-info/SOURCES.txt
 src/hampton.egg-info/dependency_links.txt
 src/hampton.egg-info/requires.txt
 src/hampton.egg-info/top_level.txt
+tests/test_smoke.py
