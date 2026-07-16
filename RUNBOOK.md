@@ -44,6 +44,19 @@ the calls per run). Its run folder additionally contains
 `plan_history_ceo.jsonl` (every plan snapshot -- the authorship audit
 trail), `plan_final_ceo.json`, and `run_meta.json` recording the arm.
 
+## The run matrix
+
+    python run_matrix.py 10 --workers 3
+
+Runs 10 games per arm (vanilla + structure), alternating, three in
+parallel, into runs/matrix-<timestamp>/. A crashed run is logged and the
+matrix continues; re-running the exact same command with
+`--dir runs/<that-matrix-dir>` retries only the failed runs. Then:
+
+    python analyze_runs.py runs/<matrix-dir>
+
+writes matrix_summary.csv and prints the per-arm comparison table.
+
 ## Where results land
 
 Each run writes `runs/<timestamp>/`:
