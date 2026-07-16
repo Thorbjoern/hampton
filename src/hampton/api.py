@@ -3,7 +3,7 @@ from pathlib import Path
 
 from openai import OpenAI
 import tiktoken
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from typing import Literal
 from dataclasses import dataclass
 from .agent import Agent
@@ -78,70 +78,96 @@ class API():
         context = agent.agg_context()
         constrained_model = make_action_model(agent)
 
-        try:
-            response = self.client.responses.parse(
-                model=MODEL_MAIN,
-                input=[
-                {
-                    "role": "system",
-                    "content": (
-                        "You are playing a character in a policy simulation and want to negotiate with the other characters most effectively to maximize your score in the game"
-                    ),
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"Character: {agent.character.title}\n"
-                        f"The current game state, as visible to your character, is:\n{state.render_state_for(agent.character)}\n"
-                        f"The remaining conversation word budgets are:\n{budgets}\n"
-                        "Who do you want to talk to next and what do you say to them? Remember that the word count of what you say will be deducted from your word budget. You may instead pass, staying silent and yielding your remaining words for this scene.\n"
-                    ),
-                },
-            ],
-            text_format=constrained_model
-            )
-        except Exception as e:
-            fail("ACTION_PARSE", f"{agent.character.title}: {type(e).__name__}: {e}")
-
-        decision: AgentAction = response.output_parsed
-        return decision
-
-    def get_agent_decision(self, agent: Agent, state: GameState, model_class):
-        """
-        One character's end-of-scene decision sheet, parsed against their
-        character-specific model. Lives on the API layer (not in the
-        simulation loop) so the whole pipeline can run against a mock.
-        """
-        context = agent.agg_context()
-
-        try:
-            response = self.client.responses.parse(
-                model=MODEL_MAIN,
-                input=[
+        last_error = None
+        for attempt in range(3):
+            try:
+                response = self.client.responses.parse(
+                    model=MODEL_MAIN,
+                    input=[
                     {
                         "role": "system",
                         "content": (
-                            "You are playing a character in a policy simulation."
-                            "Based on the conversations you have had, fill out your decision sheet."
-                            "Think carefully about how your decisions will maximize your score."
+                            "You are playing a character in a policy simulation and want to negotiate with the other characters most effectively to maximize your score in the game"
                         ),
                     },
                     {
                         "role": "user",
                         "content": (
                             f"Character: {agent.character.title}\n"
-                            f"Context:\n{context}\n\n"
-                            f"Current game state, as visible to your character:\n{state.render_state_for(agent.character)}\n\n"
-                            "Fill out your decision sheet."
+                            f"The current game state, as visible to your character, is:\n{state.render_state_for(agent.character)}\n"
+                            f"The remaining conversation word budgets are:\n{budgets}\n"
+                            "Who do you want to talk to next and what do you say to them? Remember that the word count of what you say will be deducted from your word budget. You may instead pass, staying silent and yielding your remaining words for this scene.\n"
                         ),
                     },
                 ],
-                text_format=model_class,
-            )
-        except Exception as e:
-            fail("DECISION_PARSE", f"{agent.character.title}: {type(e).__name__}: {e}")
+                text_format=constrained_model
+                )
+                decision: AgentAction = response.output_parsed
+                return decision
+            except Exception as e:
+                last_error = e
+                if attempt < 2:
+                    log("ACTION_RETRY", f"{agent.character.title} call failed ({type(e).__name__}); retrying")
 
-        return response.output_parsed
+        fail("ACTION_PARSE", f"{agent.character.title}: {type(last_error).__name__}: {last_error}")
+
+    def get_agent_decision(self, agent: Agent, state: GameState, model_class, max_retries: int = 2):
+        """
+        One character's end-of-scene decision sheet, parsed against their
+        character-specific model. Lives on the API layer (not in the
+        simulation loop) so the whole pipeline can run against a mock.
+
+        A sheet the engine rejects (schema or game-legality validation) is
+        returned to the agent with the rejection reason -- the game-master
+        move, not a crash. Fatal only after max_retries refusals: a fatal
+        validation error at the last decision otherwise costs the entire
+        run (learned the expensive way, 2026-07-16).
+        """
+        context = agent.agg_context()
+        title = agent.character.title
+        rejection = ""
+
+        for attempt in range(1 + max_retries):
+            try:
+                response = self.client.responses.parse(
+                    model=MODEL_MAIN,
+                    input=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "You are playing a character in a policy simulation."
+                                "Based on the conversations you have had, fill out your decision sheet."
+                                "Think carefully about how your decisions will maximize your score."
+                            ),
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Character: {title}\n"
+                                f"Context:\n{context}\n\n"
+                                f"Current game state, as visible to your character:\n{state.render_state_for(agent.character)}\n\n"
+                                "Fill out your decision sheet."
+                                f"{rejection}"
+                            ),
+                        },
+                    ],
+                    text_format=model_class,
+                )
+                return response.output_parsed
+            except ValidationError as e:
+                log("DECISION_RETRY",
+                    f"{title} sheet rejected (attempt {attempt + 1} of {1 + max_retries}): {e}")
+                rejection = (
+                    "\n\nYour previous decision sheet was rejected by the game engine:\n"
+                    f"{e}\n"
+                    "Correct the problem and resubmit your complete decision sheet."
+                )
+            except Exception as e:
+                if attempt == max_retries:
+                    fail("DECISION_PARSE", f"{title}: {type(e).__name__}: {e}")
+                log("DECISION_RETRY", f"{title} call failed ({type(e).__name__}); retrying")
+
+        fail("DECISION_PARSE", f"{title}: sheet still invalid after {1 + max_retries} attempts")
 
 def count_tokens(text: str, model: str = "gpt-5-mini") -> int:
     """

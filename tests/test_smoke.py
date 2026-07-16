@@ -68,7 +68,40 @@ class MockAPI(API):
         return model_class.model_validate(payload)
 
 
+def retry_check():
+    """The engine returns a rejected sheet to the agent with the reason."""
+    from pydantic import ValidationError
+    from hampton.gamestate import GameState
+    from hampton.character import getDefaultCharacters
+    from hampton.agent import Agent
+    from hampton.player_decisions import make_spending_model
+
+    M = make_spending_model(100)
+    seen = {"calls": 0, "second_prompt": ""}
+
+    class FakeResponses:
+        def parse(self, **kw):
+            seen["calls"] += 1
+            if seen["calls"] == 1:
+                M.model_validate({})  # raises ValidationError: missing fields
+            seen["second_prompt"] = kw["input"][1]["content"]
+            class R:
+                output_parsed = "ok"
+            return R()
+
+    class FakeClient:
+        responses = FakeResponses()
+
+    api = API()
+    api.client = FakeClient()
+    agent = Agent(character=getDefaultCharacters()["admiral"])
+    out = api.get_agent_decision(agent, GameState(), M)
+    assert out == "ok" and seen["calls"] == 2, "retry did not recover"
+    assert "rejected" in seen["second_prompt"], "rejection reason not fed back"
+
+
 def main():
+    retry_check()
     out = Path(tempfile.mkdtemp()) / "smoke-run"
     sim = run_simulation(scene=1, api=MockAPI(), out_dir=out)
     s0, s1 = sim.states[0], sim.states[-1]

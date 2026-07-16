@@ -163,6 +163,7 @@ class Simulator():
         """
         decision_models = get_scene_1_decisions(self.states[-1])
         decisions: dict = {}
+        self.last_decisions = decisions  # live reference: salvageable mid-failure
 
         agent_lookup: dict[str, Agent] = {
             agent.character.title: agent for agent in self.agents
@@ -274,8 +275,16 @@ def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path |
     if scene != 1:
         fail("DECISIONS", f"decision models for scene {scene} are not implemented yet (scene 1 only)")
 
-    decisions = sim.run_scene_1_decisions(api)
-    sim.last_decisions = decisions
+    try:
+        decisions = sim.run_scene_1_decisions(api)
+    except Exception:
+        got = getattr(sim, "last_decisions", {})
+        if got:
+            (run_dir / "decisions_partial.txt").write_text(
+                "\n\n".join(f"[{t}]\n{d.model_dump_json(indent=2)}" for t, d in got.items())
+            )
+            log("SALVAGE", f"saved {len(got)} completed decision sheets to decisions_partial.txt")
+        raise
     with open(run_dir / "decisions.dill", "wb") as f:
         dill.dump({title: d.model_dump() for title, d in decisions.items()}, f)
     (run_dir / "decisions.txt").write_text(
