@@ -25,16 +25,20 @@ worth running.
 
 ## Cheap iteration run
 
-    HAMPTON_MODEL=gpt-5-mini python -m hampton
+    HAMPTON_MODEL=gpt-5-mini python run.py
 
 ## Real run
 
-    python -m hampton
+    python run.py
+
+(`python -m hampton` also works where the editable install registered
+correctly; `run.py` works everywhere regardless.)
 
 ## Where results land
 
 Each run writes `runs/<timestamp>/`:
 
+- `run.log` — every stage line, including spend-repair events
 - `transcript.txt` — the negotiation, human-readable, passes marked
 - `decisions.txt` — every character's decision sheet
 - `state_delta.txt` — every state field, before -> after, changes marked `->`
