@@ -12,12 +12,23 @@ it will be visible in these files.
 """
 import os
 from collections import deque
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from .api import make_action_model
 from .runlog import log
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Scaffold revision, recorded in run_meta.json for provenance.
+# v2: coalesced plan updates (one refresh per CEO action, ingesting the
+# batch heard since the last refresh) and note-taker context (the updater
+# reads the character sheet, not the entire rulebook -- v1 re-read the
+# full ~20K-word bundle on every one of ~95 updates, which contradicted
+# the arm's own attention-load thesis and quintupled run cost).
+SCAFFOLD_VERSION = "v2-coalesced"
 
 # Verbatim recent exchanges kept alongside the distilled plan. A bounded
 # window is the attention-load fix; the plan object is the persistence fix.
@@ -47,10 +58,11 @@ ANALYST_SYSTEM = (
 
 PLAN_SYSTEM = (
     "You maintain the private working notes of the character '{title}' in a "
-    "policy simulation. Below are the character's current notes and the "
-    "newest exchange involving the character. Rewrite the complete notes to "
-    "reflect everything the character now knows and intends. Write them in "
-    "the character's own voice."
+    "policy simulation. Below are the character's sheet, the character's "
+    "current notes, and the exchanges involving the character since the "
+    "notes were last updated. Rewrite the complete notes to reflect "
+    "everything the character now knows and intends. Write them in the "
+    "character's own voice."
 )
 
 VALIDATOR_SYSTEM = (
@@ -147,21 +159,33 @@ class Scaffold:
         self.agent = agent
         self.plan = PlanObject.empty()
         self.recent: deque = deque(maxlen=RECENT_WINDOW)
+        self.pending: list[str] = []
         self.history: list[dict] = []
+        self._sheet = (ROOT / "rules" / "characters" / f"{agent.character.title}.md").read_text()
 
     # -- memory ------------------------------------------------------------
 
     def observe(self, api, exchange: str) -> None:
-        """Forced plan update after every exchange the character is part of,
-        including its own messages (that is how commitments_made gets
-        captured). A failed update keeps the previous plan: stale memory
-        beats a dead run."""
-        title = self.agent.character.title
+        """Record an exchange the character is part of, including its own
+        messages (that is how commitments_made gets captured). The plan
+        itself refreshes lazily, right before the character next acts or
+        decides -- one update ingesting the whole batch, like a negotiator
+        taking notes before their turn rather than after every sentence."""
         self.recent.append(exchange)
+        self.pending.append(exchange)
+
+    def refresh_plan(self, api) -> None:
+        """One forced plan update covering everything heard since the last
+        refresh. A failed update keeps the previous plan: stale memory
+        beats a dead run."""
+        if not self.pending:
+            return
+        title = self.agent.character.title
+        batch = "\n\n".join(self.pending)
         user = (
-            f"=== GAME AND CHARACTER CONTEXT ===\n{self.agent.agg_context()}\n\n"
+            f"=== CHARACTER SHEET ===\n{self._sheet}\n\n"
             f"=== CURRENT NOTES ===\n{self.plan.model_dump_json(indent=2)}\n\n"
-            f"=== NEWEST EXCHANGE ===\n{exchange}\n\n"
+            f"=== EXCHANGES SINCE LAST UPDATE ===\n{batch}\n\n"
             "Rewrite the complete notes."
         )
         try:
@@ -170,7 +194,8 @@ class Scaffold:
             )
         except Exception as e:
             log("PLAN_UPDATE", f"{title}: keeping previous plan after failure: {type(e).__name__}: {e}")
-        self.history.append({"exchange": exchange, "plan": self.plan.model_dump()})
+        self.history.append({"exchanges": self.pending[:], "plan": self.plan.model_dump()})
+        self.pending = []
 
     # -- situation assembly -------------------------------------------------
 
@@ -187,6 +212,7 @@ class Scaffold:
     # -- negotiation move ----------------------------------------------------
 
     def act(self, api, state, budgets):
+        self.refresh_plan(api)
         title = self.agent.character.title
         metric = METRICS[title][0]
         system = ANALYST_SYSTEM.format(title=title, metric=metric)
@@ -233,6 +259,7 @@ class Scaffold:
     # -- decision sheet -------------------------------------------------------
 
     def decide(self, api, state, base_model_class):
+        self.refresh_plan(api)
         title = self.agent.character.title
         metric = METRICS[title][0]
         model_class = with_resource_posture(base_model_class)

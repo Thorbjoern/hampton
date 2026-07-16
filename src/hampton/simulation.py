@@ -11,7 +11,7 @@ from .gamestate import GameState, SceneDecisions, SpendingDecision, SpendingDeci
 from .agent import Agent, AgentList
 from .api import API, AgentAction
 from .player_decisions import get_scene_1_decisions, SPENDING_FIELDS
-from .scaffold import make_scaffolds, current_arm, SCAFFOLDED_TITLES
+from .scaffold import make_scaffolds, current_arm, SCAFFOLDED_TITLES, SCAFFOLD_VERSION
 from .runlog import log, fail, set_log_file
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -307,6 +307,7 @@ def run_simulation(scene: int = 1, api: API | None = None, out_dir: str | Path |
         "arm": current_arm(),
         "model": MODEL_MAIN,
         "scaffolded": sorted(SCAFFOLDED_TITLES) if current_arm() == "structure" else [],
+        "scaffold_version": SCAFFOLD_VERSION if current_arm() == "structure" else "",
         "scene": scene,
     }, indent=2))
 
