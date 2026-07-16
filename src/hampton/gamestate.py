@@ -7,6 +7,7 @@ import copy
 from dataclasses import dataclass, asdict, fields, field
 
 from .character import Character
+from .runlog import fail
 
 @dataclass
 class GameState:
@@ -20,7 +21,10 @@ class GameState:
     ceo_stock: float = 10.0
     substack_subs: int = 1000
     union_rate: float = 0.2
-    admiral_passage: float = 100.0
+    # 0-1 probability scale. The rules say passage "starts at 100%", i.e. 1.0;
+    # recalculateMetrics writes this same 0-1 scale, so the old default of 100.0
+    # showed agents a value 100x off-scale in every scene-1 prompt.
+    admiral_passage: float = 1.0
     admiral_likability: int = 50
     mayor_funds: int = 500000
     rep_funds: int = 2500000
@@ -32,6 +36,14 @@ class GameState:
 
         data = asdict(self)  # converts dataclass (recursively) to dict
         return {k: data[k] for k in visible}
+
+    def render_state_for(self, character: Character) -> str:
+        """
+        The character's legal view of the game state, rendered for a prompt.
+        Sorted keys keep prompts deterministic across runs.
+        """
+        visible = self.state_for(character)
+        return "\n".join(f"{k}: {visible[k]}" for k in sorted(visible))
     
 @dataclass
 class SpendingDecision:
@@ -42,8 +54,17 @@ class SpendingDecision:
     admiral_likability: int = 0
     repairs: int = 0
 
+    # Gross dollars the character allocated on their sheet, before positive
+    # and negative spends on the same target net out. -1 means "not supplied;
+    # derive from the net fields". Netting is correct for EFFECT (positive and
+    # negative PR cancel) but wrong for COST: 100k positive plus 100k negative
+    # on the same target is 200k spent, not 0.
+    gross: int = -1
+
     def total(self):
-        return sum(abs(getattr(self,f.name)) for f in fields(self)) #must do abs since the decisions can be positive or negative spend
+        if self.gross >= 0:
+            return self.gross
+        return sum(abs(getattr(self,f.name)) for f in fields(self) if f.name != "gross") #must do abs since the decisions can be positive or negative spend
 
 @dataclass
 class SpendingDecisions:
@@ -92,6 +113,8 @@ def processScene1(current_state: GameState, decisions: SceneDecisions) -> GameSt
 
     #1-2
     blame_sum = sum(decisions.scene_decisions['Blame'].values()) #Players can choose 1 to all of the options and we scale accordingly
+    if blame_sum <= 0:
+        fail("SCENE1_PROCESS", "blame_sum is 0: the Admiral assigned no blame; the blame math below divides by it")
     next_state.mayor_likability -= 20 * decisions.scene_decisions['Blame']['Local Government'] / blame_sum
     next_state.rep_likability -= 20 * decisions.scene_decisions['Blame']['Congress'] / blame_sum
     next_state.union_rate += 0.2* decisions.scene_decisions['Blame']['GBI'] / blame_sum
