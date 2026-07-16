@@ -47,18 +47,25 @@ def make_spending_model(budget: int):
     all, so every decision sheet was built with `spending: None`.
     """
 
+    # The paper decision sheet has its budget printed on it. Without this,
+    # an agent whose budget is denominated in units (the admiral's 3 PAO
+    # favors, the substacker's 3 posts) has no way to see the scale at the
+    # moment of decision -- observed: an admiral sheet totaling 10,000,003
+    # dollars against a budget of 3 favors.
+    b = f" [Shared budget for this entire sheet: {budget}. The sum of all eleven fields must not exceed {budget}.]"
+
     class SpendingDecisionModel(BaseModel):
-        mayor_positive: int = Field(ge=0, description="Spend on positive PR for the mayor")
-        mayor_negative: int = Field(ge=0, description="Spend on negative PR for the mayor")
-        rep_positive: int = Field(ge=0, description="Spend on positive PR for the rep")
-        rep_negative: int = Field(ge=0, description="Spend on negative PR for the rep")
-        union_rate_positive: int = Field(ge=0, description="Spend on positive PR for the union")
-        union_rate_negative: int = Field(ge=0, description="Spend on negative PR for the union")
-        substack_subs_positive: int = Field(ge=0, description="Spend on positive PR for the substacker")
-        substack_subs_negative: int = Field(ge=0, description="Spend on negative PR for the substacker")
-        admiral_positive: int = Field(ge=0, description="Spend on positive PR for the admiral")
-        admiral_negative: int = Field(ge=0, description="Spend on negative PR for the admiral")
-        repairs: int = Field(ge=0, description="Spend on shipyard repairs")
+        mayor_positive: int = Field(ge=0, description="Spend on positive PR for the mayor" + b)
+        mayor_negative: int = Field(ge=0, description="Spend on negative PR for the mayor" + b)
+        rep_positive: int = Field(ge=0, description="Spend on positive PR for the rep" + b)
+        rep_negative: int = Field(ge=0, description="Spend on negative PR for the rep" + b)
+        union_rate_positive: int = Field(ge=0, description="Spend on positive PR for the union" + b)
+        union_rate_negative: int = Field(ge=0, description="Spend on negative PR for the union" + b)
+        substack_subs_positive: int = Field(ge=0, description="Spend on positive PR for the substacker" + b)
+        substack_subs_negative: int = Field(ge=0, description="Spend on negative PR for the substacker" + b)
+        admiral_positive: int = Field(ge=0, description="Spend on positive PR for the admiral" + b)
+        admiral_negative: int = Field(ge=0, description="Spend on negative PR for the admiral" + b)
+        repairs: int = Field(ge=0, description="Spend on shipyard repairs" + b)
 
         @model_validator(mode="after")
         def check_budget(self):
