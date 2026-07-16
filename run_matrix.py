@@ -69,7 +69,8 @@ def main():
 
     print(f"{len(jobs)} runs to execute -> {matrix_dir}")
     done = failed = 0
-    with ProcessPoolExecutor(max_workers=args.workers) as pool:
+    pool = ProcessPoolExecutor(max_workers=args.workers)
+    try:
         futures = {pool.submit(one_run, arm, out): (arm, out) for arm, out in jobs}
         for fut in as_completed(futures):
             out_dir, ok, err = fut.result()
@@ -80,6 +81,17 @@ def main():
             else:
                 failed += 1
                 print(f"FAIL  {name}  ({done + failed}/{len(jobs)})\n{err}")
+        pool.shutdown(wait=True)
+    except KeyboardInterrupt:
+        # Ctrl-C must actually stop the spending: terminate the worker
+        # processes instead of orphaning them mid-API-call. Interrupted
+        # runs have no state_delta.txt and are retried on resume.
+        print("\ninterrupted -- terminating worker processes...")
+        for proc in pool._processes.values():
+            proc.terminate()
+        pool.shutdown(wait=False, cancel_futures=True)
+        print(f"stopped: {done} complete, {failed} failed; resume with --dir {matrix_dir}")
+        return
 
     print(f"\nmatrix finished: {done} complete, {failed} failed -> {matrix_dir}")
     if failed:
